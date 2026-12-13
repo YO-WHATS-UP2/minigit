@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from minigit.errors import MinigitError
-from minigit.objects import TREE_MODE, TreeEntry, serialize_tree, write_object
+from minigit.objects import _SHA_RE, TREE_MODE, TreeEntry, serialize_tree, write_object
 
 if TYPE_CHECKING:
     from minigit.repo import Repository
@@ -67,6 +67,10 @@ class Index:
                 raise MinigitError(
                     f"corrupt line in {path}: {line!r} is not '<mode> <sha> <path>'"
                 ) from None
+            if not _SHA_RE.fullmatch(sha):
+                raise MinigitError(
+                    f"corrupt line in {path}: {line!r} does not hold a 40-character blob sha"
+                )
             entries.append(IndexEntry(mode, sha, file_path))
         return cls(entries)
 

@@ -30,7 +30,12 @@ def _format_date(signature) -> str:
     offset = timedelta(hours=hours, minutes=minutes)
     if signature.tz.startswith("-"):
         offset = -offset
-    moment = datetime.fromtimestamp(signature.timestamp, tz=timezone(offset))
+    try:
+        moment = datetime.fromtimestamp(signature.timestamp, tz=timezone(offset))
+    except (ValueError, OverflowError, OSError) as error:
+        raise MinigitError(
+            f"commit has a timestamp that cannot be shown: {signature.timestamp}"
+        ) from error
     return f"{moment:%a %b} {moment.day:>2} {moment:%H:%M:%S %Y} {signature.tz}"
 
 

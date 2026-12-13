@@ -71,19 +71,26 @@ def _read_packed_refs(repo: Repository) -> dict[str, str]:
     return packed
 
 
-def read_ref(repo: Repository, ref: str) -> str | None:
+def read_ref(repo: Repository, ref: str, _max_hops: int = 10) -> str | None:
     """Return the SHA that ``ref`` (e.g. ``"refs/heads/main"`` or ``"HEAD"``) points to.
 
     Symbolic refs are followed. Returns ``None`` if the ref doesn't exist
-    yet, which is normal for ``main`` before the first commit.
+    yet, which is normal for ``main`` before the first commit. A ref that
+    loops back on itself raises instead of recursing forever.
     """
-    path = _ref_file(repo, ref)
-    if not path.is_file():
-        return _read_packed_refs(repo).get(ref)
-    content = path.read_text().strip()
-    if content.startswith(_SYMBOLIC_PREFIX):
-        return read_ref(repo, content[len(_SYMBOLIC_PREFIX) :])
-    return content
+    seen: set[str] = set()
+    while ref not in seen and len(seen) < _max_hops:
+        seen.add(ref)
+        path = _ref_file(repo, ref)
+        if not path.is_file():
+            return _read_packed_refs(repo).get(ref)
+        content = path.read_text().strip()
+        if not content.startswith(_SYMBOLIC_PREFIX):
+            return content
+        ref = content[len(_SYMBOLIC_PREFIX) :]
+    raise MinigitError(
+        f"symbolic ref chain starting at '{ref}' is too long or points back to itself"
+    )
 
 
 def update_ref(repo: Repository, ref: str, sha: str) -> None:
