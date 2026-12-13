@@ -86,11 +86,17 @@ def read_object(repo: Repository, sha: str) -> tuple[str, bytes]:
     """Return ``(type, content)`` for the object named ``sha``."""
     if not object_exists(repo, sha):
         raise MinigitError(f"not a valid object name: {sha}")
-    raw = zlib.decompress(object_path(repo, sha).read_bytes())
+    try:
+        raw = zlib.decompress(object_path(repo, sha).read_bytes())
+    except zlib.error:
+        raise MinigitError(f"object {sha} is corrupt (not zlib-compressed)") from None
     header, _, data = raw.partition(b"\0")
-    obj_type, size = header.decode().split(" ")
-    if int(size) != len(data):
-        raise MinigitError(f"object {sha} is corrupt")
+    try:
+        obj_type, size = header.decode().split(" ")
+        if int(size) != len(data):
+            raise MinigitError(f"object {sha} is corrupt")
+    except ValueError:
+        raise MinigitError(f"object {sha} is corrupt (bad object header)") from None
     return obj_type, data
 
 
@@ -141,14 +147,21 @@ def parse_tree(data: bytes) -> list[TreeEntry]:
     # Each entry is: b"<mode> <name>\0" followed by the SHA as 20 raw bytes.
     entries = []
     i = 0
-    while i < len(data):
-        space = data.index(b" ", i)
-        nul = data.index(b"\0", space)
-        mode = data[i:space].decode()
-        name = data[space + 1 : nul].decode()
-        sha = data[nul + 1 : nul + 21].hex()
-        entries.append(TreeEntry(mode, name, sha))
-        i = nul + 21
+    try:
+        while i < len(data):
+            space = data.index(b" ", i)
+            nul = data.index(b"\0", space)
+            mode = data[i:space].decode()
+            name = data[space + 1 : nul].decode()
+            sha_bytes = data[nul + 1 : nul + 21]
+            if len(sha_bytes) != 20:
+                raise MinigitError("tree object is corrupt: truncated entry")
+            entries.append(TreeEntry(mode, name, sha_bytes.hex()))
+            i = nul + 21
+    except MinigitError:
+        raise
+    except (ValueError, IndexError) as error:
+        raise MinigitError(f"tree object is corrupt: {error}") from None
     return entries
 
 
@@ -197,7 +210,11 @@ class Signature:
         match = _SIGNATURE_RE.fullmatch(text)
         if not match:
             raise MinigitError(f"malformed signature: {text!r}")
-        return cls(match["name"], match["email"], int(match["timestamp"]), match["tz"])
+        tz = match["tz"]
+        hours, minutes = int(tz[1:3]), int(tz[3:5])
+        if hours > 23 or minutes > 59:
+            raise MinigitError(f"malformed time zone offset in signature: {text!r}")
+        return cls(match["name"], match["email"], int(match["timestamp"]), tz)
 
 
 @dataclass(frozen=True)
@@ -216,7 +233,11 @@ class Commit:
 
     @classmethod
     def parse(cls, data: bytes) -> Commit:
-        header, _, message = data.decode().partition("\n\n")
+        try:
+            text = data.decode()
+        except UnicodeDecodeError:
+            raise MinigitError("commit object is not valid UTF-8") from None
+        header, _, message = text.partition("\n\n")
         tree = None
         parents = []
         author = committer = None
